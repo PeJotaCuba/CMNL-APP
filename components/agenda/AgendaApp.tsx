@@ -20,6 +20,7 @@ interface Props {
   currentUser: any; // From main app
   users: any[]; // From main app
   onDirtyChange?: (isDirty: boolean) => void;
+  onSaveCMNL?: () => void | Promise<void>;
 }
 
 const InnerAgendaApp: React.FC<{
@@ -43,12 +44,13 @@ const InnerAgendaApp: React.FC<{
   filterEnabled: boolean;
   setFilterEnabled: (v: boolean) => void;
   handleUpdateCurrentUser: (u: UserProfile) => void;
+  onSaveCMNL?: () => void | Promise<void>;
 }> = ({ 
   user, users, onBack, onMenuClick, handleLogout, programs, setPrograms, 
   efemerides, setEfemerides, conmemoraciones, setConmemoraciones, 
   culturalOptions, setCulturalOptions,
   dayThemes, setDayThemes, propaganda, setPropaganda, 
-  filterEnabled, setFilterEnabled, handleUpdateCurrentUser 
+  filterEnabled, setFilterEnabled, handleUpdateCurrentUser, onSaveCMNL
 }) => {
   const navigate = useNavigate();
 
@@ -98,6 +100,7 @@ const InnerAgendaApp: React.FC<{
             filterEnabled={filterEnabled}
             onMenuClick={onMenuClick}
             onBack={() => navigate('/home')}
+            onSaveCMNL={onSaveCMNL}
             onClearAll={() => {
               if (confirm("¿Borrar todo?")) {
                 setPrograms(prev => prev.map(p => ({ ...p, dailyData: {} })));
@@ -112,7 +115,7 @@ const InnerAgendaApp: React.FC<{
   );
 };
 
-const AgendaApp: React.FC<Props> = ({ onBack, onMenuClick, currentUser, users: mainUsers, onDirtyChange }) => {
+const AgendaApp: React.FC<Props> = ({ onBack, onMenuClick, currentUser, users: mainUsers, onDirtyChange, onSaveCMNL }) => {
   const [users, setUsers] = useState<UserProfile[]>(() => {
     try {
       const saved = localStorage.getItem('rcm_users');
@@ -717,6 +720,7 @@ const AgendaApp: React.FC<Props> = ({ onBack, onMenuClick, currentUser, users: m
         filterEnabled={filterEnabled}
         setFilterEnabled={setFilterEnabled}
         handleUpdateCurrentUser={handleUpdateCurrentUser}
+        onSaveCMNL={onSaveCMNL}
       />
     </Router>
   );

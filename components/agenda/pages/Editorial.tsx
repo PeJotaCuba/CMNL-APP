@@ -25,6 +25,7 @@ interface EditorialProps {
   filterEnabled: boolean;
   onMenuClick?: () => void;
   onBack?: () => void;
+  onSaveCMNL?: () => void | Promise<void>;
 }
 
 const normalize = (str: string) => 
@@ -99,7 +100,7 @@ const ContentModal: React.FC<{ title: string; content: string; onClose: () => vo
 };
 
 const Editorial: React.FC<EditorialProps> = ({ 
-  user, users, programs, dayThemes, efemerides, conmemoraciones, onUpdateProgram, onUpdateMany, onUpdateDayThemes, onClearAll, filterEnabled, onMenuClick, onBack
+  user, users, programs, dayThemes, efemerides, conmemoraciones, onUpdateProgram, onUpdateMany, onUpdateDayThemes, onClearAll, filterEnabled, onMenuClick, onBack, onSaveCMNL
 }) => {
   const navigate = useNavigate();
   const dateInfo = getCurrentDateInfo(); 
@@ -155,6 +156,9 @@ const Editorial: React.FC<EditorialProps> = ({
       };
 
       await saveAgendaPdf(newPdf);
+      if (onSaveCMNL) {
+        Promise.resolve(onSaveCMNL()).catch(err => console.error('Error syncing agenda PDF to actualcmnl.json:', err));
+      }
       setAlertDialog({ message: "Agenda generada y guardada con éxito." });
       setViewPdfArchive(true);
   };
@@ -994,6 +998,9 @@ const Editorial: React.FC<EditorialProps> = ({
                       onConfirm: async () => {
                           await deleteAllAgendaPdfs();
                           setArchiveList([]);
+                          if (onSaveCMNL) {
+                            Promise.resolve(onSaveCMNL()).catch(err => console.error('Error syncing cleared agenda PDFs to actualcmnl.json:', err));
+                          }
                       }
                   });
               }} className="text-admin-red hover:bg-admin-red/10 px-4 py-2 rounded-xl text-[10px] font-bold uppercase tracking-widest transition-colors flex items-center gap-2 border border-admin-red/20 shadow-sm shadow-admin-red/10">
@@ -1028,6 +1035,9 @@ const Editorial: React.FC<EditorialProps> = ({
                           onConfirm: async () => {
                               await deleteAgendaPdf(agenda.id);
                               setArchiveList(prev => prev.filter(a => a.id !== agenda.id));
+                              if (onSaveCMNL) {
+                                Promise.resolve(onSaveCMNL()).catch(err => console.error('Error syncing deleted agenda PDF to actualcmnl.json:', err));
+                              }
                           }
                       });
                   }} className="text-red-400 text-xs font-medium hover:underline">Eliminar</button>

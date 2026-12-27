@@ -1504,7 +1504,6 @@ const MusicaApp: React.FC<MusicaAppProps> = ({ currentUser: globalUser, onBack, 
                 onProgramsChange={(newProgs) => {
                   setPrograms(newProgs);
                   localStorage.setItem('rcm_programs_list', JSON.stringify(newProgs));
-                  if (onSaveCMNL) onSaveCMNL();
                 }}
               />
             )}

@@ -647,7 +647,7 @@ async function startServer() {
   // Cargar diccionario local en segundo plano al iniciar el servidor
   loadLocalDictionary();
 
-  app.use(express.json({ limit: "15mb" }));
+  app.use(express.json({ limit: "50mb" }));
 
   // API routes FIRST
   app.get("/api/health", (req, res) => {

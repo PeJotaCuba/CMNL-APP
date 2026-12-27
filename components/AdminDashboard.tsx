@@ -20,7 +20,8 @@ interface Props {
   onRefreshLive: () => void;
   currentProgram: ProgramItem;
   onMenuClick?: () => void;
-  onBackup?: () => void;
+  onBackup?: () => void | Promise<void>;
+  onSaveCMNL?: () => void | Promise<void>;
 }
 
 const newsColors = [
@@ -47,9 +48,11 @@ const AdminDashboard: React.FC<Props> = ({
     onRefreshLive,
     currentProgram,
     onMenuClick,
-    onBackup
+    onBackup,
+    onSaveCMNL
 }) => {
   const [currentNewsIndex, setCurrentNewsIndex] = useState(0);
+  const [isBackingUp, setIsBackingUp] = useState(false);
 
   // News Carousel Interval
   useEffect(() => {
@@ -109,6 +112,9 @@ const AdminDashboard: React.FC<Props> = ({
         });
         setNews(newNews);
         localStorage.setItem('rcm_data_news', JSON.stringify(newNews));
+        if (onSaveCMNL) {
+          Promise.resolve(onSaveCMNL()).catch(err => console.error('Error auto-saving news to actualcmnl.json:', err));
+        }
         alert(`${newNews.length} noticias cargadas correctamente.`);
       };
       reader.readAsText(file);
@@ -168,10 +174,19 @@ const AdminDashboard: React.FC<Props> = ({
             {currentUser?.classification === 'Administrador' && (
               <div className="flex gap-2">
                 <button 
-                 onClick={onBackup}
-                 className="text-xs bg-[#2C1B15] text-[#9E7649] border border-[#9E7649]/30 px-3 py-1.5 rounded-lg font-bold hover:bg-[#9E7649]/10 transition-all"
+                 disabled={isBackingUp}
+                 onClick={async () => {
+                   if (!onBackup || isBackingUp) return;
+                   setIsBackingUp(true);
+                   try {
+                     await onBackup();
+                   } finally {
+                     setIsBackingUp(false);
+                   }
+                 }}
+                 className={`text-xs bg-[#2C1B15] text-[#9E7649] border border-[#9E7649]/30 px-3 py-1.5 rounded-lg font-bold transition-all ${isBackingUp ? 'opacity-60 cursor-wait' : 'hover:bg-[#9E7649]/10'}`}
                 >
-                  Respaldar sistema
+                  {isBackingUp ? 'Generando respaldo...' : 'Respaldar sistema'}
                 </button>
                 <button 
                  onClick={onSync}

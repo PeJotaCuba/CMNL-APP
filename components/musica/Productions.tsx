@@ -742,24 +742,43 @@ const Productions: React.FC<ProductionsProps> = ({ }) => {
 
   const handleExportDB = async () => {
       const history = await loadProductionsFromDB();
-      if (history.length === 0) {
-          alert("No hay producciones para exportar.");
-          return;
-      }
       
+      const parseStored = (key: string, fallback: any) => {
+          const raw = localStorage.getItem(key);
+          if (!raw) return fallback;
+          try { return JSON.parse(raw); } catch { return fallback; }
+      };
+
       const reportsConfig = {
-          incidentalWorks: JSON.parse(localStorage.getItem('rcm_incidental_works_catalogue') || '[]'),
-          costoPorObra: localStorage.getItem('rcm_costo_por_obra') ? Number(localStorage.getItem('rcm_costo_por_obra')) : undefined,
-          montoFijoBase: localStorage.getItem('rcm_monto_fijo_base') ? Number(localStorage.getItem('rcm_monto_fijo_base')) : undefined,
+          incidentalWorks: parseStored('rcm_incidental_works_catalogue', []),
+          costoPorObra: localStorage.getItem('rcm_costo_por_obra') !== null ? Number(localStorage.getItem('rcm_costo_por_obra')) : undefined,
+          montoFijoBase: localStorage.getItem('rcm_monto_fijo_base') !== null ? Number(localStorage.getItem('rcm_monto_fijo_base')) : undefined,
           coordinadorMusical: localStorage.getItem('rcm_coordinador_musical_override') || undefined,
           jefeProgramacion: localStorage.getItem('rcm_jefe_programacion_override') || undefined
       };
+
+      const archives = {
+          mensual: parseStored('rcm_archive_mensual', {}),
+          economia: parseStored('rcm_archive_economia', {}),
+          incidental: parseStored('rcm_archive_incidental', {})
+      };
+
+      const hasArchives = Object.keys(archives.mensual).length > 0 || Object.keys(archives.economia).length > 0 || Object.keys(archives.incidental).length > 0;
+      const hasConfig = reportsConfig.incidentalWorks.length > 0 || reportsConfig.costoPorObra !== undefined || reportsConfig.montoFijoBase !== undefined || Boolean(reportsConfig.coordinadorMusical) || Boolean(reportsConfig.jefeProgramacion);
+
+      if (history.length === 0 && !hasArchives && !hasConfig && balancePrograms.length === 0) {
+          alert("No hay producciones ni configuraciones para exportar.");
+          return;
+      }
       
       const backupObject = {
           backupType: "RCM_PRODUCTIONS_FULL_BACKUP",
-          version: 1,
+          version: 2,
+          createdAt: new Date().toISOString(),
           productions: history,
-          reportsConfig: reportsConfig
+          balancePrograms: balancePrograms,
+          reportsConfig: reportsConfig,
+          archives: archives
       };
       
       const dataStr = JSON.stringify(backupObject, null, 2);
@@ -778,17 +797,17 @@ const Productions: React.FC<ProductionsProps> = ({ }) => {
 
           if (parsedData && parsedData.backupType === "RCM_PRODUCTIONS_FULL_BACKUP") {
               // Extract productions list
-              productionsToLoad = parsedData.productions || [];
+              productionsToLoad = Array.isArray(parsedData.productions) ? parsedData.productions : [];
               
               // Load reports settings
               const config = parsedData.reportsConfig || {};
-              if (config.incidentalWorks) {
+              if (Array.isArray(config.incidentalWorks)) {
                   localStorage.setItem('rcm_incidental_works_catalogue', JSON.stringify(config.incidentalWorks));
               }
-              if (config.costoPorObra !== undefined) {
+              if (config.costoPorObra !== undefined && config.costoPorObra !== null) {
                   localStorage.setItem('rcm_costo_por_obra', String(config.costoPorObra));
               }
-              if (config.montoFijoBase !== undefined) {
+              if (config.montoFijoBase !== undefined && config.montoFijoBase !== null) {
                   localStorage.setItem('rcm_monto_fijo_base', String(config.montoFijoBase));
               }
               if (config.coordinadorMusical) {
@@ -797,18 +816,37 @@ const Productions: React.FC<ProductionsProps> = ({ }) => {
               if (config.jefeProgramacion) {
                   localStorage.setItem('rcm_jefe_programacion_override', config.jefeProgramacion);
               }
+
+              // Restore balance programs list (v2+)
+              if (Array.isArray(parsedData.balancePrograms)) {
+                  setBalancePrograms(parsedData.balancePrograms);
+                  localStorage.setItem('rcm_musica_balance_programs', JSON.stringify(parsedData.balancePrograms));
+              }
+
+              // Restore saved report archives (v2+)
+              const archives = parsedData.archives || {};
+              if (archives.mensual && typeof archives.mensual === 'object') {
+                  localStorage.setItem('rcm_archive_mensual', JSON.stringify(archives.mensual));
+              }
+              if (archives.economia && typeof archives.economia === 'object') {
+                  localStorage.setItem('rcm_archive_economia', JSON.stringify(archives.economia));
+              }
+              if (archives.incidental && typeof archives.incidental === 'object') {
+                  localStorage.setItem('rcm_archive_incidental', JSON.stringify(archives.incidental));
+              }
           } else if (Array.isArray(parsedData)) {
               productionsToLoad = parsedData;
           } else {
               throw new Error("Invalid format");
           }
 
-          for (const prod of productionsToLoad) {
-              await saveProductionToDB(prod);
+          if (productionsToLoad.length > 0) {
+              await bulkUpdateProductions(productionsToLoad);
           }
           await fetchProductions();
-          alert("Base de datos y configuraciones cargadas correctamente.");
+          alert(`Base de datos cargada correctamente (${productionsToLoad.length} producciones, configuraciones y archivos restaurados).`);
       } catch (err) {
+          console.error("Error cargando BD de producciones:", err);
           alert("Error al cargar la base de datos. Asegúrese de que sea un archivo JSON válido.");
       }
       e.target.value = '';

@@ -20,6 +20,7 @@ import { INITIAL_USERS, INITIAL_NEWS, INITIAL_HISTORY, INITIAL_ABOUT, getCurrent
 import BackupDialog from './components/BackupDialog';
 import { UpdateDetailsModal } from './components/UpdateDialogs';
 import { loadReportsFromDB, loadProductionsFromDB, loadSelectionsFromDB, loadSavedSelectionsListFromDB } from './components/musica/services/db';
+import { loadAgendaPdfs, saveAgendaPdf } from './components/agenda/services/db';
 import { Play, Pause, SkipBack, SkipForward, RefreshCw, BookOpen, X } from 'lucide-react';
 import { RADIAL_TERMS_BASE } from './components/radialTermsBase';
 import { motion, AnimatePresence } from 'motion/react';
@@ -602,261 +603,320 @@ const AppContent: React.FC = () => {
       }
   };
 
-  const handleAdminBackup = () => {
-      const dataToExport: Record<string, any> = {};
-      
-      const getLocal = (key: string) => {
-          const val = localStorage.getItem(key);
-          if (!val) return undefined;
-          try { return JSON.parse(val); } catch (e) { return val; }
+  const saveInFlightRef = useRef(false);
+  const savePendingRef = useRef(false);
+
+  const blobToBase64 = (blob: Blob): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const base64 = result.includes(',') ? result.split(',')[1] : result;
+        resolve(base64);
       };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  };
 
-      // Map local keys to the structure expected by handleCloudSync or from live states
-      const latestUsers = getLocal('rcm_data_users') || getLocal('rcm_users') || users;
-      dataToExport.users = latestUsers;
-      dataToExport.historyContent = getLocal('rcm_data_history') || "";
-      dataToExport.aboutContent = getLocal('rcm_data_about') || "";
-      dataToExport.news = getLocal('rcm_data_news') || [];
-      dataToExport.fichas = getLocal('rcm_data_fichas') || [];
-      dataToExport.catalogo = getLocal('rcm_data_catalogo') || [];
-      
-      // Collect all data for all users
-      const allInterruptions: any[] = [];
-      const allWorklogs: any[] = [];
-      const allConsolidated: any[] = [];
-      const allConsolidatedMonths: any[] = [];
-      const allHabitualExclusions: any[] = [];
-      const allHabitualModes: any[] = [];
-      
-      latestUsers.forEach((user: User) => {
-          const u = user.username;
-          const userWorklogs = getLocal(`user_${u}_rcm_data_worklogs`);
-          const userConsolidated = getLocal(`user_${u}_rcm_data_consolidated`);
-          const userInterruptions = getLocal(`user_${u}_rcm_interruptions`);
-          const userConsolidatedMonths = getLocal(`user_${u}_rcm_consolidated_months`);
-          const userHabitualExclusions = getLocal(`user_${u}_habitual_exclusions`);
-          const userHabitualMode = getLocal(`user_${u}_habitual_mode`);
-          
-          if (Array.isArray(userWorklogs)) allWorklogs.push(...userWorklogs);
-          if (Array.isArray(userConsolidated)) allConsolidated.push(...userConsolidated);
-          if (Array.isArray(userInterruptions)) allInterruptions.push(...userInterruptions);
-          if (Array.isArray(userConsolidatedMonths)) allConsolidatedMonths.push(...userConsolidatedMonths);
-          if (Array.isArray(userHabitualExclusions)) allHabitualExclusions.push({ username: u, exclusions: userHabitualExclusions });
-          if (userHabitualMode !== undefined) allHabitualModes.push({ username: u, mode: userHabitualMode });
-      });
-      
-      dataToExport.worklogs = allWorklogs;
-      dataToExport.consolidated = allConsolidated;
-      dataToExport.interruptions = allInterruptions;
-      dataToExport.consolidatedMonths = allConsolidatedMonths;
-      dataToExport.habitualExclusions = allHabitualExclusions;
-      dataToExport.habitualModes = allHabitualModes;
-      
-      dataToExport.transmissionConfig = getLocal('rcm_transmission_config');
-      dataToExport.transmissionInterruptions = getLocal('rcm_transmission_interruptions') || [];
-      dataToExport.transmissionHistorical = getLocal('rcm_transmission_historical') || [];
-      
-      // Payment configs
-      dataToExport.paymentConfigs = {
-          rcm_payment_config: getLocal('rcm_payment_config'),
-          rcm_payment_workers: getLocal('rcm_payment_workers'),
-          rcm_payment_programs: getLocal('rcm_payment_programs'),
-          rcm_payment_roles: getLocal('rcm_payment_roles'),
-          rcm_payment_history: getLocal('rcm_payment_history')
-      };
+  const base64ToBlob = (base64: string, mimeType = 'application/pdf'): Blob => {
+    const byteCharacters = atob(base64);
+    const byteNumbers = new Array(byteCharacters.length);
+    for (let i = 0; i < byteCharacters.length; i++) {
+      byteNumbers[i] = byteCharacters.charCodeAt(i);
+    }
+    const byteArray = new Uint8Array(byteNumbers);
+    return new Blob([byteArray], { type: mimeType });
+  };
 
-      // Scripts
-      dataToExport.scripts = {
-          rcm_scripts_programs: getLocal('rcm_scripts_programs'),
-          rcm_scripts_history: getLocal('rcm_scripts_history')
-      };
-      
-      PROGRAMS.forEach(prog => {
-          dataToExport.scripts[`guionbd_data_${prog.file}`] = getLocal(`guionbd_data_${prog.file}`);
-      });
+  const buildActualCMNLPayload = async (): Promise<Record<string, any>> => {
+    const dataToExport: Record<string, any> = {};
 
-      // Program Sections
-      dataToExport.programSections = {
-          rcm_program_sections: getLocal('rcm_program_sections')
-      };
-      
-      PROGRAMS.forEach(prog => {
-          dataToExport.programSections[`program_sections_${prog.name}`] = getLocal(`program_sections_${prog.name}`);
-      });
+    const getLocal = (key: string) => {
+      const val = localStorage.getItem(key);
+      if (val === null) return undefined;
+      try { return JSON.parse(val); } catch { return val; }
+    };
 
-      // Agenda
-      dataToExport.agendaPrograms = getLocal('rcm_programs') || [];
-      dataToExport.agendaEfemerides = getLocal('rcm_efemerides') || {};
-      dataToExport.agendaConmemoraciones = getLocal('rcm_conmemoraciones') || {};
-      dataToExport.agendaDayThemes = getLocal('rcm_day_themes') || {};
-      dataToExport.agendaUsers = latestUsers;
-      dataToExport.agendaPropaganda = getLocal('rcm_propaganda') || {};
-      dataToExport.agendaCulturalOptions = getLocal('rcm_cultural_options') || {};
+    const dedupeByKey = (items: any[], getKey: (item: any) => string) => {
+      const seen = new Set<string>();
+      const out: any[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const k = getKey(item);
+        if (!k || !seen.has(k)) {
+          if (k) seen.add(k);
+          out.push(item);
+        }
+      }
+      return out;
+    };
 
-      dataToExport.programsList = getLocal('rcm_programs_list') || [];
-      dataToExport.customRoots = getLocal('rcm_custom_roots') || [];
-      dataToExport.equipo = getLocal('rcm_equipo_cmnl') || [];
-      dataToExport.manualProgramming = getLocal('rcm_manual_programming') || [];
-      dataToExport.digital_signatures = getLocal('cmnl_digital_signatures');
-      
-      // Management Reports and Consolidated Payments
-      dataToExport.managementReports = getLocal('rcm_gestion_reportes') || [];
-      dataToExport.allConsolidatedPayments = getLocal('rcm_all_consolidated_payments') || [];
+    // 1. Core / Usuarios / Noticias / Historia / Quiénes Somos / Equipo
+    const dataUsers = getLocal('rcm_data_users');
+    const agendaLocalUsers = getLocal('rcm_users');
+    const latestUsers: any[] = Array.isArray(dataUsers) ? dataUsers : (Array.isArray(agendaLocalUsers) ? agendaLocalUsers : users);
 
-      // User Data
-      dataToExport.userData = {
-          rcm_user_preferences: getLocal('rcm_user_preferences'),
-          rcm_user_notifications: getLocal('rcm_user_notifications')
-      };
+    dataToExport.users = latestUsers;
+    dataToExport.historyContent = getLocal('rcm_data_history') ?? historyContent ?? "";
+    dataToExport.aboutContent = getLocal('rcm_data_about') ?? aboutContent ?? "";
+    dataToExport.news = getLocal('rcm_data_news') ?? news ?? [];
+    dataToExport.equipo = getLocal('rcm_equipo_cmnl') || [];
+    const equipoLastUpdate = getLocal('rcm_equipo_last_update');
+    if (equipoLastUpdate !== undefined) dataToExport.equipoLastUpdate = String(equipoLastUpdate);
 
-      dataToExport.radialDictionary = getLocal('rcm_diccionario_radial') || [];
+    // 2. Gestión: Fichas, Catálogo, Programación, Transmisión, Pagos y Reportes
+    dataToExport.fichas = getLocal('rcm_data_fichas') || [];
+    const fichasHash = getLocal('rcm_fichas_hash');
+    if (fichasHash !== undefined) dataToExport.fichasHash = String(fichasHash);
+    dataToExport.catalogo = getLocal('rcm_data_catalogo') || [];
+    dataToExport.manualProgramming = getLocal('rcm_manual_programming') || [];
+    dataToExport.parrillaModifications = getLocal('rcm_parrilla_modifications') || [];
+    dataToExport.transmissionConfig = getLocal('rcm_transmission_config');
+    dataToExport.transmissionInterruptions = getLocal('rcm_transmission_interruptions') || [];
+    dataToExport.transmissionHistorical = getLocal('rcm_transmission_historical') || [];
+    dataToExport.managementReports = getLocal('rcm_gestion_reportes') || [];
+    dataToExport.allConsolidatedPayments = getLocal('rcm_all_consolidated_payments') || [];
+    dataToExport.additionalPayments = getLocal('cmnl_additional_payments_json') || [];
+    dataToExport.signedReports = getLocal('cmnl_signed_reports_json') || {};
+    dataToExport.cmnlReports = getLocal('cmnl_reports') || [];
 
-      // Clean up undefined values
-      Object.keys(dataToExport).forEach(key => {
-          if (dataToExport[key] === undefined) {
-              delete dataToExport[key];
-          } else if (typeof dataToExport[key] === 'object' && !Array.isArray(dataToExport[key])) {
-              Object.keys(dataToExport[key]).forEach(subKey => {
-                  if (dataToExport[key][subKey] === undefined) {
-                      delete dataToExport[key][subKey];
-                  }
-              });
-              // We do not delete the main object if it's empty, so properties like agendaCulturalOptions remain in the backup
+    // Dynamic scan for auto-consolidated flags, scripts, program sections, generic tools, and user-scoped data
+    const discoveredUsernames = new Set<string>(latestUsers.map((u: User) => u.username).filter(Boolean));
+    if (currentUser?.username) discoveredUsernames.add(currentUser.username);
+    discoveredUsernames.add('admincmnl');
+
+    const dynamicScripts: Record<string, any> = {};
+    const dynamicProgramSections: Record<string, any> = {};
+    const genericToolsData: Record<string, any> = {};
+    const autoConsolidatedFlags: Record<string, any> = {};
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+
+      if (key.startsWith('guionbd_data_')) {
+        dynamicScripts[key] = getLocal(key);
+      } else if (key.startsWith('program_sections_')) {
+        dynamicProgramSections[key] = getLocal(key);
+      } else if (key.startsWith('rcm_tool_data_')) {
+        genericToolsData[key] = getLocal(key);
+      } else if (key.startsWith('rcm_auto_consolidated_')) {
+        autoConsolidatedFlags[key] = getLocal(key);
+      } else if (key.startsWith('user_')) {
+        const userKeyMatch = key.match(/^user_(.+?)_(rcm_data_worklogs|rcm_data_consolidated|rcm_interruptions|rcm_consolidated_months|habitual_exclusions|habitual_mode|calc_mode)$/);
+        if (userKeyMatch && userKeyMatch[1]) {
+          discoveredUsernames.add(userKeyMatch[1]);
+        }
+      }
+    }
+
+    dataToExport.autoConsolidatedFlags = autoConsolidatedFlags;
+
+    // Collect user-scoped payment/worklog data across all discovered users
+    const allInterruptions: any[] = [];
+    const allWorklogs: any[] = [];
+    const allConsolidated: any[] = [];
+    const allConsolidatedMonths: any[] = [];
+    const allHabitualExclusions: any[] = [];
+    const allHabitualModes: any[] = [];
+    const allCalcModes: any[] = [];
+
+    discoveredUsernames.forEach((u) => {
+      const userWorklogs = getLocal(`user_${u}_rcm_data_worklogs`);
+      const userConsolidated = getLocal(`user_${u}_rcm_data_consolidated`);
+      const userInterruptions = getLocal(`user_${u}_rcm_interruptions`);
+      const userConsolidatedMonths = getLocal(`user_${u}_rcm_consolidated_months`);
+      const userHabitualExclusions = getLocal(`user_${u}_habitual_exclusions`);
+      const userHabitualMode = getLocal(`user_${u}_habitual_mode`);
+      const userCalcMode = getLocal(`user_${u}_calc_mode`);
+
+      if (Array.isArray(userWorklogs)) allWorklogs.push(...userWorklogs);
+      if (Array.isArray(userConsolidated)) allConsolidated.push(...userConsolidated);
+      if (Array.isArray(userInterruptions)) allInterruptions.push(...userInterruptions);
+      if (Array.isArray(userConsolidatedMonths)) allConsolidatedMonths.push(...userConsolidatedMonths);
+      if (Array.isArray(userHabitualExclusions)) allHabitualExclusions.push({ username: u, exclusions: userHabitualExclusions });
+      if (userHabitualMode !== undefined) allHabitualModes.push({ username: u, mode: userHabitualMode });
+      if (userCalcMode !== undefined) allCalcModes.push({ username: u, mode: userCalcMode });
+    });
+
+    dataToExport.worklogs = dedupeByKey(allWorklogs, (item) => `${item.id || ''}`);
+    dataToExport.consolidated = dedupeByKey(allConsolidated, (item) => `${item.id || ''}`);
+    dataToExport.interruptions = dedupeByKey(allInterruptions, (item) => `${item.id || ''}`);
+    dataToExport.consolidatedMonths = dedupeByKey(allConsolidatedMonths, (item) => `${item.month || ''}-${item.year || ''}-${item.id || ''}`);
+    dataToExport.habitualExclusions = allHabitualExclusions;
+    dataToExport.habitualModes = allHabitualModes;
+    dataToExport.calcModes = allCalcModes;
+
+    dataToExport.paymentConfigs = {
+      rcm_payment_config: getLocal('rcm_payment_config'),
+      rcm_payment_workers: getLocal('rcm_payment_workers'),
+      rcm_payment_programs: getLocal('rcm_payment_programs'),
+      rcm_payment_roles: getLocal('rcm_payment_roles'),
+      rcm_payment_history: getLocal('rcm_payment_history')
+    };
+
+    // 3. Guiones (static + dynamic scan)
+    dataToExport.scripts = {
+      rcm_scripts_programs: getLocal('rcm_scripts_programs'),
+      rcm_scripts_history: getLocal('rcm_scripts_history'),
+      ...dynamicScripts
+    };
+    PROGRAMS.forEach(prog => {
+      const k = `guionbd_data_${prog.file}`;
+      if (!(k in dataToExport.scripts)) {
+        dataToExport.scripts[k] = getLocal(k);
+      }
+    });
+
+    dataToExport.programSections = {
+      rcm_program_sections: getLocal('rcm_program_sections'),
+      ...dynamicProgramSections
+    };
+    PROGRAMS.forEach(prog => {
+      const k = `program_sections_${prog.name}`;
+      if (!(k in dataToExport.programSections)) {
+        dataToExport.programSections[k] = getLocal(k);
+      }
+    });
+
+    // 4. Agenda (incluyendo intereses de usuarios e historial completo de PDFs generados)
+    const agendaUsersMerged = latestUsers.map((u: any) => {
+      const localAgendaUser = Array.isArray(agendaLocalUsers)
+        ? agendaLocalUsers.find((au: any) => au.id === u.id || au.username === u.username)
+        : null;
+      return localAgendaUser?.interests ? { ...u, interests: localAgendaUser.interests } : u;
+    });
+
+    dataToExport.agendaPrograms = getLocal('rcm_programs') || [];
+    dataToExport.agendaEfemerides = getLocal('rcm_efemerides') || {};
+    dataToExport.agendaConmemoraciones = getLocal('rcm_conmemoraciones') || {};
+    dataToExport.agendaDayThemes = getLocal('rcm_day_themes') || {};
+    dataToExport.agendaUsers = agendaUsersMerged;
+    dataToExport.agendaPropaganda = getLocal('rcm_propaganda') || {};
+    dataToExport.agendaCulturalOptions = getLocal('rcm_cultural_options') || {};
+    dataToExport.agendaPropagandaSearchHistory = getLocal('rcm_propaganda_search_history') || [];
+
+    // Encode generated Agenda PDFs from IndexedDB (RCM_Agenda_DB)
+    try {
+      const agendaPdfs = await loadAgendaPdfs();
+      const serializedPdfs = await Promise.all(
+        agendaPdfs.map(async (agenda) => {
+          const hasBlob = agenda.blob instanceof Blob;
+          return {
+            id: agenda.id,
+            filename: agenda.filename,
+            createdAt: agenda.createdAt,
+            month: agenda.month,
+            weekLabel: agenda.weekLabel,
+            mimeType: hasBlob ? (agenda.blob.type || 'application/pdf') : 'application/pdf',
+            size: hasBlob ? agenda.blob.size : 0,
+            pdfBase64: hasBlob ? await blobToBase64(agenda.blob) : ''
+          };
+        })
+      );
+      dataToExport.agendaGeneratedPdfs = serializedPdfs;
+    } catch (pdfErr) {
+      console.error("Error serializing agenda PDFs for actualcmnl.json:", pdfErr);
+      dataToExport.agendaGeneratedPdfs = [];
+    }
+
+    // 5. Música (solo referencias globales establecidas; el catálogo/producciones/archivos usan su propio respaldo JSON)
+    dataToExport.programsList = getLocal('rcm_programs_list') || [];
+    dataToExport.customRoots = getLocal('rcm_custom_roots') || [];
+
+    // 6. Autorización de Firma Digital (solo base centralizada, nunca llaves privadas locales cmnl_sk_*)
+    dataToExport.digital_signatures = getLocal('cmnl_digital_signatures');
+
+    // 7. Mis Herramientas (todas las configuraciones y datos creados por el administrador)
+    dataToExport.toolsOrder = getLocal('rcm_tools_order') || [];
+    dataToExport.whatsappGroupUrl = getLocal('rcm_whatsapp_group_url') || "";
+    dataToExport.floatingTools = getLocal('rcm_floating_tools') || [];
+    dataToExport.radialDictionary = getLocal('rcm_diccionario_radial') || [];
+    dataToExport.dataExtractionCommands = getLocal('rcm_data_extraction_commands');
+    dataToExport.scriptFormatDocs = getLocal('radio_scripts_docs') || [];
+    dataToExport.guionesGestion = {
+      cmnl_payment_rates: getLocal('cmnl_payment_rates'),
+      cmnl_manual_prices: getLocal('cmnl_manual_prices'),
+      cmnl_validated_scripts: getLocal('cmnl_validated_scripts')
+    };
+    dataToExport.genericToolsData = genericToolsData;
+
+    // 8. Preferencias y metadatos del respaldo
+    dataToExport.userData = {
+      rcm_user_preferences: getLocal('rcm_user_preferences'),
+      rcm_user_notifications: getLocal('rcm_user_notifications')
+    };
+    dataToExport.backupMetadata = {
+      version: '2.0',
+      generatedAt: new Date().toISOString(),
+      generatedBy: currentUser?.username || 'admin'
+    };
+
+    // Clean up undefined values without removing intentional empty objects
+    Object.keys(dataToExport).forEach(key => {
+      if (dataToExport[key] === undefined) {
+        delete dataToExport[key];
+      } else if (dataToExport[key] && typeof dataToExport[key] === 'object' && !Array.isArray(dataToExport[key])) {
+        Object.keys(dataToExport[key]).forEach(subKey => {
+          if (dataToExport[key][subKey] === undefined) {
+            delete dataToExport[key][subKey];
           }
-      });
+        });
+      }
+    });
 
-      const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(dataToExport, null, 2));
+    return dataToExport;
+  };
+
+  const handleAdminBackup = async () => {
+    try {
+      const dataToExport = await buildActualCMNLPayload();
+      const jsonStr = JSON.stringify(dataToExport, null, 2);
+
+      // Update server-side actualcmnl.json in parallel (non-blocking if offline)
+      fetch('/api/save-actualcmnl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: jsonStr
+      }).catch((err) => console.warn("Could not sync backup to server:", err));
+
+      // Use Blob + ObjectURL so large backups containing PDFs download reliably
+      const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
       const downloadAnchorNode = document.createElement('a');
-      downloadAnchorNode.setAttribute("href", dataStr);
+      downloadAnchorNode.setAttribute("href", url);
       downloadAnchorNode.setAttribute("download", "actualcmnl.json");
       document.body.appendChild(downloadAnchorNode);
       downloadAnchorNode.click();
       downloadAnchorNode.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      console.error("Error generating actualcmnl.json backup:", e);
+      alert("Ocurrió un error al generar el respaldo actualcmnl.json.");
+    }
   };
 
   const saveActualCMNLToServer = async () => {
+    if (saveInFlightRef.current) {
+      savePendingRef.current = true;
+      return;
+    }
+    saveInFlightRef.current = true;
     try {
-      const dataToExport: Record<string, any> = {};
-      const getLocal = (key: string) => {
-          const val = localStorage.getItem(key);
-          if (!val) return undefined;
-          try { return JSON.parse(val); } catch (e) { return val; }
-      };
-
-      const latestUsers = getLocal('rcm_data_users') || getLocal('rcm_users') || users;
-      dataToExport.users = latestUsers;
-      dataToExport.historyContent = getLocal('rcm_data_history') || "";
-      dataToExport.aboutContent = getLocal('rcm_data_about') || "";
-      dataToExport.news = getLocal('rcm_data_news') || [];
-      dataToExport.fichas = getLocal('rcm_data_fichas') || [];
-      dataToExport.catalogo = getLocal('rcm_data_catalogo') || [];
-      
-      const allInterruptions: any[] = [];
-      const allWorklogs: any[] = [];
-      const allConsolidated: any[] = [];
-      const allConsolidatedMonths: any[] = [];
-      const allHabitualExclusions: any[] = [];
-      const allHabitualModes: any[] = [];
-      
-      latestUsers.forEach((user: User) => {
-          const u = user.username;
-          const userWorklogs = getLocal(`user_${u}_rcm_data_worklogs`);
-          const userConsolidated = getLocal(`user_${u}_rcm_data_consolidated`);
-          const userInterruptions = getLocal(`user_${u}_rcm_interruptions`);
-          const userConsolidatedMonths = getLocal(`user_${u}_rcm_consolidated_months`);
-          const userHabitualExclusions = getLocal(`user_${u}_habitual_exclusions`);
-          const userHabitualMode = getLocal(`user_${u}_habitual_mode`);
-          
-          if (Array.isArray(userWorklogs)) allWorklogs.push(...userWorklogs);
-          if (Array.isArray(userConsolidated)) allConsolidated.push(...userConsolidated);
-          if (Array.isArray(userInterruptions)) allInterruptions.push(...userInterruptions);
-          if (Array.isArray(userConsolidatedMonths)) allConsolidatedMonths.push(...userConsolidatedMonths);
-          if (Array.isArray(userHabitualExclusions)) allHabitualExclusions.push({ username: u, exclusions: userHabitualExclusions });
-          if (userHabitualMode !== undefined) allHabitualModes.push({ username: u, mode: userHabitualMode });
-      });
-      
-      dataToExport.worklogs = allWorklogs;
-      dataToExport.consolidated = allConsolidated;
-      dataToExport.interruptions = allInterruptions;
-      dataToExport.consolidatedMonths = allConsolidatedMonths;
-      dataToExport.habitualExclusions = allHabitualExclusions;
-      dataToExport.habitualModes = allHabitualModes;
-      
-      dataToExport.transmissionConfig = getLocal('rcm_transmission_config');
-      dataToExport.transmissionInterruptions = getLocal('rcm_transmission_interruptions') || [];
-      dataToExport.transmissionHistorical = getLocal('rcm_transmission_historical') || [];
-      dataToExport.toolsOrder = getLocal('rcm_tools_order') || [];
-      dataToExport.whatsappGroupUrl = getLocal('rcm_whatsapp_group_url') || "";
-      dataToExport.floatingTools = getLocal('rcm_floating_tools') || [];
-      
-      dataToExport.paymentConfigs = {
-          rcm_payment_config: getLocal('rcm_payment_config'),
-          rcm_payment_workers: getLocal('rcm_payment_workers'),
-          rcm_payment_programs: getLocal('rcm_payment_programs'),
-          rcm_payment_roles: getLocal('rcm_payment_roles'),
-          rcm_payment_history: getLocal('rcm_payment_history')
-      };
-
-      dataToExport.scripts = {
-          rcm_scripts_programs: getLocal('rcm_scripts_programs'),
-          rcm_scripts_history: getLocal('rcm_scripts_history')
-      };
-      
-      PROGRAMS.forEach(prog => {
-          dataToExport.scripts[`guionbd_data_${prog.file}`] = getLocal(`guionbd_data_${prog.file}`);
-      });
-
-      dataToExport.programSections = {
-          rcm_program_sections: getLocal('rcm_program_sections')
-      };
-      
-      PROGRAMS.forEach(prog => {
-          dataToExport.programSections[`program_sections_${prog.name}`] = getLocal(`program_sections_${prog.name}`);
-      });
-
-      dataToExport.agendaPrograms = getLocal('rcm_programs') || [];
-      dataToExport.agendaEfemerides = getLocal('rcm_efemerides') || {};
-      dataToExport.agendaConmemoraciones = getLocal('rcm_conmemoraciones') || {};
-      dataToExport.agendaDayThemes = getLocal('rcm_day_themes') || {};
-      dataToExport.agendaUsers = latestUsers;
-      dataToExport.agendaPropaganda = getLocal('rcm_propaganda') || {};
-      dataToExport.agendaCulturalOptions = getLocal('rcm_cultural_options') || {};
-
-      dataToExport.programsList = getLocal('rcm_programs_list') || [];
-      dataToExport.customRoots = getLocal('rcm_custom_roots') || [];
-      dataToExport.equipo = getLocal('rcm_equipo_cmnl') || [];
-      dataToExport.manualProgramming = getLocal('rcm_manual_programming') || [];
-      dataToExport.digital_signatures = getLocal('cmnl_digital_signatures');
-      
-      dataToExport.managementReports = getLocal('rcm_gestion_reportes') || [];
-      dataToExport.allConsolidatedPayments = getLocal('rcm_all_consolidated_payments') || [];
-
-      dataToExport.userData = {
-          rcm_user_preferences: getLocal('rcm_user_preferences'),
-          rcm_user_notifications: getLocal('rcm_user_notifications')
-      };
-
-      dataToExport.radialDictionary = getLocal('rcm_diccionario_radial') || [];
-
-      Object.keys(dataToExport).forEach(key => {
-          if (dataToExport[key] === undefined) {
-              delete dataToExport[key];
-          } else if (typeof dataToExport[key] === 'object' && !Array.isArray(dataToExport[key])) {
-              Object.keys(dataToExport[key]).forEach(subKey => {
-                  if (dataToExport[key][subKey] === undefined) {
-                      delete dataToExport[key][subKey];
-                  }
-              });
-          }
-      });
-
-      await fetch('/api/save-actualcmnl', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dataToExport)
-      });
+      do {
+        savePendingRef.current = false;
+        const dataToExport = await buildActualCMNLPayload();
+        await fetch('/api/save-actualcmnl', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(dataToExport)
+        });
+      } while (savePendingRef.current);
     } catch (e) {
       console.error("Error saving actualcmnl.json to server:", e);
+    } finally {
+      saveInFlightRef.current = false;
     }
   };
 
@@ -972,13 +1032,21 @@ const AppContent: React.FC = () => {
                     setLocal('rcm_data_news', processedNews);
                   }
                   
+                  const isAdminUser = currentUser?.role === 'admin' || currentUser?.classification === 'Administrador';
+                  const filterForUser = (arr: any[]) => {
+                    if (!Array.isArray(arr)) return [];
+                    if (isAdminUser) return arr;
+                    return arr.filter((item: any) => !item?.userId || item.userId === username);
+                  };
+
                   if (json.fichas) mergeData('rcm_data_fichas', json.fichas, 'name');
+                  if (typeof json.fichasHash === 'string') setLocal('rcm_fichas_hash', json.fichasHash);
                   if (json.catalogo) mergeData('rcm_data_catalogo', json.catalogo, 'name');
                   
-                  if (json.worklogs) mergeData(`user_${username}_rcm_data_worklogs`, json.worklogs, 'id');
-                  if (json.consolidated) mergeData(`user_${username}_rcm_data_consolidated`, json.consolidated, 'id');
-                  if (json.interruptions) mergeData(`user_${username}_rcm_interruptions`, json.interruptions, 'id');
-                  if (json.consolidatedMonths) mergeData(`user_${username}_rcm_consolidated_months`, json.consolidatedMonths, (item: any) => `${item.month}-${item.year}`);
+                  if (json.worklogs) mergeData(`user_${username}_rcm_data_worklogs`, filterForUser(json.worklogs), 'id');
+                  if (json.consolidated) mergeData(`user_${username}_rcm_data_consolidated`, filterForUser(json.consolidated), 'id');
+                  if (json.interruptions) mergeData(`user_${username}_rcm_interruptions`, filterForUser(json.interruptions), 'id');
+                  if (json.consolidatedMonths) mergeData(`user_${username}_rcm_consolidated_months`, filterForUser(json.consolidatedMonths), (item: any) => `${item.month}-${item.year}`);
                   
                   if (json.habitualExclusions && Array.isArray(json.habitualExclusions)) {
                       const userExclusions = json.habitualExclusions.find((e: any) => e.username === username);
@@ -988,18 +1056,39 @@ const AppContent: React.FC = () => {
                       const userMode = json.habitualModes.find((m: any) => m.username === username);
                       if (userMode) setLocal(`user_${username}_habitual_mode`, userMode.mode);
                   }
+                  if (json.calcModes && Array.isArray(json.calcModes)) {
+                      const userCalcMode = json.calcModes.find((m: any) => m.username === username);
+                      if (userCalcMode && typeof userCalcMode.mode === 'string') {
+                          pendingUpdates[`user_${username}_calc_mode`] = userCalcMode.mode;
+                      }
+                  }
                   
                   if (json.transmissionConfig) setLocal('rcm_transmission_config', json.transmissionConfig);
                   if (json.transmissionInterruptions) mergeData('rcm_transmission_interruptions', json.transmissionInterruptions, 'id');
                   if (json.transmissionHistorical) mergeData('rcm_transmission_historical', json.transmissionHistorical, 'month');
-                  if (json.paymentConfigs) {
-                      Object.entries(json.paymentConfigs).forEach(([key, value]) => setLocal(key, value));
+                  if (json.parrillaModifications && Array.isArray(json.parrillaModifications)) setLocal('rcm_parrilla_modifications', json.parrillaModifications);
+                  if (json.paymentConfigs && typeof json.paymentConfigs === 'object') {
+                      Object.entries(json.paymentConfigs).forEach(([key, value]) => {
+                          if (value !== undefined) setLocal(key, value);
+                      });
                   }
-                  if (json.scripts) {
-                      Object.entries(json.scripts).forEach(([key, value]) => mergeData(key, value as any[], 'id'));
+                  if (json.scripts && typeof json.scripts === 'object') {
+                      Object.entries(json.scripts).forEach(([key, value]) => {
+                          if (Array.isArray(value)) {
+                              mergeData(key, value, 'id');
+                          } else if (value !== undefined) {
+                              setLocal(key, value);
+                          }
+                      });
                   }
-                  if (json.programSections) {
-                      Object.entries(json.programSections).forEach(([key, value]) => mergeData(key, value as any[], 'name'));
+                  if (json.programSections && typeof json.programSections === 'object') {
+                      Object.entries(json.programSections).forEach(([key, value]) => {
+                          if (Array.isArray(value)) {
+                              mergeData(key, value, 'name');
+                          } else if (value !== undefined) {
+                              setLocal(key, value);
+                          }
+                      });
                   }
                   if (json.agendaPrograms) setLocal('rcm_programs', json.agendaPrograms);
                   if (json.agendaEfemerides) mergeRecordData('rcm_efemerides', json.agendaEfemerides);
@@ -1008,18 +1097,68 @@ const AppContent: React.FC = () => {
                   if (json.agendaUsers) mergeData('rcm_users', json.agendaUsers, 'id');
                   if (json.agendaPropaganda) mergeRecordData('rcm_propaganda', json.agendaPropaganda);
                   if (json.agendaCulturalOptions) mergeRecordData('rcm_cultural_options', json.agendaCulturalOptions);
+                  if (json.agendaPropagandaSearchHistory && Array.isArray(json.agendaPropagandaSearchHistory)) {
+                      setLocal('rcm_propaganda_search_history', json.agendaPropagandaSearchHistory);
+                  }
                   if (json.programsList && Array.isArray(json.programsList)) setLocal('rcm_programs_list', json.programsList);
                   if (json.customRoots && Array.isArray(json.customRoots)) setLocal('rcm_custom_roots', json.customRoots);
                   if (json.manualProgramming) setLocal('rcm_manual_programming', json.manualProgramming);
                   if (json.digital_signatures) setLocal('cmnl_digital_signatures', json.digital_signatures);
                   if (json.managementReports) setLocal('rcm_gestion_reportes', json.managementReports);
                   if (json.allConsolidatedPayments) setLocal('rcm_all_consolidated_payments', json.allConsolidatedPayments);
+                  if (json.additionalPayments && Array.isArray(json.additionalPayments)) setLocal('cmnl_additional_payments_json', json.additionalPayments);
+                  if (json.signedReports && typeof json.signedReports === 'object') setLocal('cmnl_signed_reports_json', json.signedReports);
+                  if (json.cmnlReports && Array.isArray(json.cmnlReports)) setLocal('cmnl_reports', json.cmnlReports);
+                  if (json.autoConsolidatedFlags && typeof json.autoConsolidatedFlags === 'object') {
+                      Object.entries(json.autoConsolidatedFlags).forEach(([key, value]) => {
+                          if (value !== undefined) pendingUpdates[key] = typeof value === 'string' ? value : JSON.stringify(value);
+                      });
+                  }
                   if (json.radialDictionary && Array.isArray(json.radialDictionary)) setLocal('rcm_diccionario_radial', json.radialDictionary);
                   if (json.toolsOrder && Array.isArray(json.toolsOrder)) setLocal('rcm_tools_order', json.toolsOrder);
-                  if (typeof json.whatsappGroupUrl === 'string' && json.whatsappGroupUrl) setLocal('rcm_whatsapp_group_url', json.whatsappGroupUrl);
+                  if (typeof json.whatsappGroupUrl === 'string' && json.whatsappGroupUrl) pendingUpdates['rcm_whatsapp_group_url'] = json.whatsappGroupUrl;
                   if (json.floatingTools && Array.isArray(json.floatingTools)) setLocal('rcm_floating_tools', json.floatingTools);
-                  if (json.userData) {
-                      Object.entries(json.userData).forEach(([key, value]) => setLocal(key, value));
+                  if (json.dataExtractionCommands && Array.isArray(json.dataExtractionCommands)) setLocal('rcm_data_extraction_commands', json.dataExtractionCommands);
+                  if (json.scriptFormatDocs && Array.isArray(json.scriptFormatDocs)) setLocal('radio_scripts_docs', json.scriptFormatDocs);
+                  if (json.guionesGestion && typeof json.guionesGestion === 'object') {
+                      Object.entries(json.guionesGestion).forEach(([key, value]) => {
+                          if (value !== undefined) setLocal(key, value);
+                      });
+                  }
+                  if (json.genericToolsData && typeof json.genericToolsData === 'object') {
+                      Object.entries(json.genericToolsData).forEach(([key, value]) => {
+                          if (value !== undefined) setLocal(key, value);
+                      });
+                  }
+                  if (typeof json.equipoLastUpdate === 'string') {
+                      pendingUpdates['rcm_equipo_last_update'] = json.equipoLastUpdate;
+                  }
+                  if (json.userData && typeof json.userData === 'object') {
+                      Object.entries(json.userData).forEach(([key, value]) => {
+                          if (value !== undefined) setLocal(key, value);
+                      });
+                  }
+
+                  // Restore generated Agenda PDFs back into IndexedDB (RCM_Agenda_DB)
+                  let restoredPdfsCount = 0;
+                  if (json.agendaGeneratedPdfs && Array.isArray(json.agendaGeneratedPdfs)) {
+                      for (const pdfEntry of json.agendaGeneratedPdfs) {
+                          if (!pdfEntry || !pdfEntry.id || !pdfEntry.pdfBase64) continue;
+                          try {
+                              const restoredBlob = base64ToBlob(pdfEntry.pdfBase64, pdfEntry.mimeType || 'application/pdf');
+                              await saveAgendaPdf({
+                                  id: String(pdfEntry.id),
+                                  filename: pdfEntry.filename || `Agenda_${pdfEntry.id}.pdf`,
+                                  blob: restoredBlob,
+                                  createdAt: pdfEntry.createdAt || new Date().toISOString(),
+                                  month: pdfEntry.month || '',
+                                  weekLabel: pdfEntry.weekLabel || ''
+                              });
+                              restoredPdfsCount++;
+                          } catch (restorePdfErr) {
+                              console.warn("Could not restore agenda PDF:", pdfEntry?.id, restorePdfErr);
+                          }
+                      }
                   }
 
                   if (json.equipo && Array.isArray(json.equipo)) {
@@ -1096,7 +1235,20 @@ const AppContent: React.FC = () => {
                          const diff = Object.keys(json.agendaCulturalOptions).length - getCount(localStorage.getItem('rcm_cultural_options'));
                          agendaItems.push(`Opciones Culturales (${diff !== 0 ? (diff > 0 ? `+${diff}` : diff) : 'Analizadas'})`);
                       }
+                      if (restoredPdfsCount > 0) {
+                         agendaItems.push(`PDFs en Historial (${restoredPdfsCount} restaurados)`);
+                      }
                       reportParts.push(`📅 AGENDA EDITORIAL:\n - Descargados pautas y datos de semana:\n   • ${agendaItems.join('\n   • ')}.`);
+                  }
+                  if (json.genericToolsData || json.dataExtractionCommands || json.scriptFormatDocs || json.guionesGestion || json.radialDictionary) {
+                      const toolsSummary: string[] = [];
+                      if (json.radialDictionary) toolsSummary.push(`Diccionario (${json.radialDictionary.length})`);
+                      if (json.scriptFormatDocs) toolsSummary.push(`Docs Formato Guión (${json.scriptFormatDocs.length})`);
+                      if (json.dataExtractionCommands) toolsSummary.push(`Comandos Extracción (${json.dataExtractionCommands.length})`);
+                      if (json.genericToolsData) toolsSummary.push(`Herramientas (${Object.keys(json.genericToolsData).length})`);
+                      if (toolsSummary.length > 0) {
+                          reportParts.push(`🧰 HERRAMIENTAS:\n - Sincronizado: ${toolsSummary.join(', ')}.`);
+                      }
                   }
                   
                   if (json.managementReports || json.allConsolidatedPayments) {
@@ -1219,6 +1371,7 @@ const AppContent: React.FC = () => {
             currentProgram={currentProgram}
             onMenuClick={() => setIsSidebarOpen(true)}
             onBackup={handleAdminBackup}
+            onSaveCMNL={saveActualCMNLToServer}
           />
         );
       case AppView.APP_EQUIPO:
@@ -1238,12 +1391,13 @@ const AppContent: React.FC = () => {
             news={news}
             setNews={setNews}
             setImpersonatedUser={setImpersonatedUser}
+            onSaveCMNL={saveActualCMNLToServer}
           />
         );
       
       // CMNL Apps
       case AppView.APP_AGENDA:
-        return <AgendaApp onBack={handleBack} onMenuClick={() => setIsSidebarOpen(true)} currentUser={currentUser} users={users} onDirtyChange={setIsDirty} />;
+        return <AgendaApp onBack={handleBack} onMenuClick={() => setIsSidebarOpen(true)} currentUser={currentUser} users={users} onDirtyChange={setIsDirty} onSaveCMNL={saveActualCMNLToServer} />;
       case AppView.APP_MUSICA:
         return <MusicaApp onBack={handleBack} onMenuClick={() => setIsSidebarOpen(true)} currentUser={currentUser} onDirtyChange={setIsDirty} onSaveCMNL={saveActualCMNLToServer} />;
       case AppView.APP_REPORTES:
@@ -1288,6 +1442,7 @@ const AppContent: React.FC = () => {
                         const text = event.target?.result as string;
                         setHistoryContent(text);
                         localStorage.setItem('rcm_data_history', text);
+                        saveActualCMNLToServer();
                         alert('Historia actualizada correctamente.');
                     };
                     reader.readAsText(file);
@@ -1308,6 +1463,9 @@ const AppContent: React.FC = () => {
             setNews(updatedNewsList);
             localStorage.setItem('rcm_data_news', JSON.stringify(updatedNewsList));
             setSelectedNews(updatedNews);
+            if (currentUser?.role === 'admin' || currentUser?.classification === 'Administrador') {
+              saveActualCMNLToServer();
+            }
         }} />;
       case AppView.SECTION_PODCAST:
         return <PlaceholderView title="Podcasts" subtitle="Escucha a tu ritmo" onBack={handleBack} onMenuClick={() => setIsSidebarOpen(true)} />;
